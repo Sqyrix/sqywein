@@ -32,7 +32,6 @@ pub enum MenuKind {
     Extensions,
     Downloads,
     BarOverflow,
-    Shield,
     SavePassword,
     TabContext,
     Share,
@@ -122,7 +121,6 @@ pub enum MenuCmd {
     OpenDownload(u32),
     ShowDownload(u32),
     CancelDownload(u32),
-    SetAdblockLevel(u8),
     SavePassword,
     NeverSavePassword,
     DismissPassword,
@@ -174,7 +172,6 @@ pub enum Item {
     Zoom,
     Download(DownloadRow),
     /// Filtreleme modu kaydırıcısı (site adı, seçili mod 0..3).
-    Slider { title: String, level: u8 },
     /// Sayfa adresinin QR kodu (kenar, satır satır koyu hücreler).
     Qr { size: usize, cells: Vec<bool> },
 }
@@ -196,7 +193,6 @@ impl Item {
             Item::Sep => 9.0,
             Item::Zoom => 38.0,
             Item::Download(_) => 62.0,
-            Item::Slider { .. } => 136.0,
             Item::Qr { .. } => 214.0,
         }
     }
@@ -210,7 +206,6 @@ pub enum Part {
     TranslationClose,
     TranslationTarget,
     TranslationOptions,
-    Level(u8),
     Row(usize),
     Side(usize),
     Minus,
@@ -237,7 +232,6 @@ pub struct Menu {
     exit_alpha: u8,
     exiting: bool,
     /// Kaydırıcı sürüklenirken düğmenin x konumu (DIP).
-    drag: Option<f32>,
     hold: Option<Part>,
     scroll: f32,
 }
@@ -277,7 +271,6 @@ impl Menu {
                 Item::Action{label,enabled,side,..}=>{parts.push((Part::Row(i),label.clone(),r,*enabled));if side.is_some(){parts.push((Part::Side(i),format!("{label} — diğer işlem"),Rect::new(r.right()-SIDE_W,r.y,SIDE_W,r.h),*enabled));}},
                 Item::Translation{..}=>{for (part,label) in [(Part::TranslationSource,"Orijinal dil"),(Part::TranslationTarget,"Çevir"),(Part::TranslationOptions,"Çeviri seçenekleri"),(Part::TranslationClose,"Çeviri panelini kapat")]{parts.push((part,label.into(),r,true));}},
                 Item::Zoom=>{let(a,_,b)=Self::zoom_buttons(r);parts.push((Part::Minus,"Uzaklaştır".into(),a,self.zoom.is_some()));parts.push((Part::Plus,"Yakınlaştır".into(),b,self.zoom.is_some()));parts.push((Part::FullScreen,"Tam ekran".into(),Rect::new(r.right()-39.0,r.y+5.0,28.0,r.h-10.0),true));},
-                Item::Slider{..}=>{for n in 0..=3 {parts.push((Part::Level(n),format!("Reklam engelleme seviyesi {n}"),r,true));}},
                 Item::Download(d)=>{parts.push((Part::Row(i),d.line.clone(),r,d.done));parts.push((Part::Side(i),if d.done{"Klasörde göster"}else{"İndirmeyi iptal et"}.into(),r,true));},
                 _=>{},
             }
@@ -350,7 +343,7 @@ impl Menu {
             if glass && crate::app::apply_backdrop(hwnd, true) {
                 gfx.set_glass(true);
             }
-            Ok(Self { accessibility:None, hwnd, kind, gfx, items, hover: None, zoom, dpi, size: (wpx as u32, hpx as u32), fade: if motion_enabled() { Some((std::time::Instant::now(), target)) } else { None }, alpha: if motion_enabled() { 0 } else { 255 }, exit_alpha: 255, exiting: false, drag: None, hold: None, scroll: 0.0 })
+            Ok(Self { accessibility:None, hwnd, kind, gfx, items, hover: None, zoom, dpi, size: (wpx as u32, hpx as u32), fade: if motion_enabled() { Some((std::time::Instant::now(), target)) } else { None }, alpha: if motion_enabled() { 0 } else { 255 }, exit_alpha: 255, exiting: false, hold: None, scroll: 0.0 })
         }
     }
 
@@ -366,11 +359,6 @@ impl Menu {
             .collect()
     }
 
-    /// Kaydırıcı yolunun başı, sonu ve dikey ortası.
-    fn slider_track(r: Rect) -> (f32, f32, f32) {
-        (r.x + 40.0, r.right() - 40.0, r.y + 66.0)
-    }
-
     fn zoom_buttons(row: Rect) -> (Rect, Rect, Rect) {
         let plus = Rect::new(row.right() - 48.0 - 28.0, row.y + 5.0, 28.0, row.h - 10.0);
         let value = Rect::new(plus.x - 52.0, plus.y, 52.0, plus.h);
@@ -381,37 +369,6 @@ impl Menu {
     fn point(&self, lparam: LPARAM) -> (f32, f32) {
         let s = self.dpi as f32 / 96.0;
         ((lparam.0 & 0xFFFF) as i16 as f32 / s, ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / s)
-    }
-
-    /// Kaydırıcının yolu (x0, x1) ve seçili seviyesi; menüde kaydırıcı yoksa `None`.
-    fn slider(&self) -> Option<(f32, f32, u8)> {
-        self.items.iter().zip(self.rows()).find_map(|(item, r)| match item {
-            Item::Slider { level, .. } => { let (x0, x1, _) = Self::slider_track(r); Some((x0, x1, *level)) }
-            _ => None,
-        })
-    }
-
-    /// Basılan yer kaydırıcıdaysa sürükleme başlar.
-    pub fn begin_drag(&mut self, lparam: LPARAM) -> bool {
-        if !matches!(self.hit(lparam), Some(Part::Level(_))) { return false; }
-        let Some((x0, x1, _)) = self.slider() else { return false };
-        self.drag = Some(self.point(lparam).0.clamp(x0, x1));
-        true
-    }
-
-    pub fn dragging(&self) -> bool { self.drag.is_some() }
-
-    pub fn drag_to(&mut self, lparam: LPARAM) {
-        if let (Some(_), Some((x0, x1, _))) = (self.drag, self.slider()) {
-            self.drag = Some(self.point(lparam).0.clamp(x0, x1));
-        }
-    }
-
-    /// Sürükleme biter; bırakılan yere en yakın seviye döner.
-    pub fn end_drag(&mut self) -> Option<u8> {
-        let x = self.drag.take()?;
-        let (x0, x1, _) = self.slider()?;
-        Some((((x - x0) / ((x1 - x0) / 3.0)).round()).clamp(0.0, 3.0) as u8)
     }
 
     pub fn hit(&self, lparam: LPARAM) -> Option<Part> {
@@ -427,15 +384,6 @@ impl Menu {
                         Some(Part::Side(i))
                     } else {
                         Some(Part::Row(i))
-                    }
-                }
-                Item::Slider { .. } => {
-                    let (x0, x1, cy) = Self::slider_track(r);
-                    if (y - cy).abs() <= 26.0 && x >= x0 - 24.0 && x <= x1 + 24.0 {
-                        let step = (x1 - x0) / 3.0;
-                        Some(Part::Level((((x - x0) / step).round()).clamp(0.0, 3.0) as u8))
-                    } else {
-                        None
                     }
                 }
                 Item::Download(_) => {
@@ -523,7 +471,6 @@ impl Menu {
             Part::TranslationSource => Some(MenuCmd::TranslationOriginal),
             Part::TranslationTarget => Some(MenuCmd::Translate),
             Part::TranslationOptions => Some(MenuCmd::TranslationOptions),
-            Part::Level(n) => Some(MenuCmd::SetAdblockLevel(n)),
             Part::Minus => Some(MenuCmd::ZoomOut),
             Part::Plus => Some(MenuCmd::ZoomIn),
             Part::Row(i) => match self.items.get(i) {
@@ -662,30 +609,6 @@ impl Menu {
                     g.text(if category{"\u{E76C}"}else{hint}, hint_r.inset(6.0, 0.0), if category{Font::SmallIcon}else{Font::Small}, if side.is_some() { muted() } else { faint() }, Align::Right);
                 }
                 Item::Sep => g.fill(Rect::new(r.x + 10.0, r.cy(), r.w - 20.0, 1.0), line()),
-                Item::Slider { title, level } => {
-                    g.text(title, Rect::new(r.x + 12.0, r.y + 8.0, r.w - 24.0, 24.0), Font::UiBold, ink(), Align::Center);
-                    let (x0, x1, cy) = Self::slider_track(r);
-                    let step = (x1 - x0) / 3.0;
-                    let at = |n: u8| x0 + n as f32 * step;
-                    // Apple tarzı: ince yol, dolu kısım vurgu renginde, beyaz yuvarlak düğme.
-                    let knob_x = self.drag.unwrap_or(at(*level));
-                    let shown = (((knob_x - x0) / step).round()).clamp(0.0, 3.0) as u8;
-                    g.round(Rect::new(x0 - 3.0, cy - 3.0, x1 - x0 + 6.0, 6.0), 3.0, line());
-                    g.round(Rect::new(x0 - 3.0, cy - 3.0, knob_x - x0 + 6.0, 6.0), 3.0, accent());
-                    for n in 0..=3u8 {
-                        let filled = at(n) <= knob_x + 0.5;
-                        g.circle(at(n), cy, 4.0, if filled { accent() } else { line() });
-                        if self.hover == Some(Part::Level(n)) && self.drag.is_none() && n != *level {
-                            g.round_alpha(Rect::new(at(n) - 14.0, cy - 14.0, 28.0, 28.0), 14.0, hover(), 0.8);
-                        }
-                    }
-                    let grow = if self.drag.is_some() { 2.0 } else { 0.0 };
-                    g.glow(knob_x, cy + 2.0, 20.0, 20.0, 0x000000, 0.35);
-                    g.circle(knob_x, cy, 13.0 + grow, 0xFFFFFF);
-                    g.text("filtreleme modu", Rect::new(r.x, cy + 28.0, r.w, 18.0), Font::Small, muted(), Align::Center);
-                    let name = crate::adblock::LEVEL_NAMES[shown as usize];
-                    g.text(name, Rect::new(r.x, cy + 46.0, r.w, 20.0), Font::UiBold, accent(), Align::Center);
-                }
                 Item::Qr { size, cells } => {
                     // Telefon kamerasıyla okunur: beyaz kart üzerinde siyah hücreler.
                     let card = Rect::new(r.cx() - 98.0, r.y + 8.0, 196.0, 196.0);

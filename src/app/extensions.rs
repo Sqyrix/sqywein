@@ -497,6 +497,9 @@ impl App {
             self.focus_content();
             return;
         }
+        // Büyürken sayfa her karede yeniden boyutlandırılmaz (takılmanın sebebi buydu):
+        // önizleme gizlenir, yalnızca pencere çerçevesi büyür.
+        if let Some(ctrl) = self.popup.as_ref().and_then(|p| p.ctrl.as_ref()) { unsafe { let _ = ctrl.SetIsVisible(false); } }
         self.expand = Some(Expand { start: Instant::now(), from, to, tab });
         unsafe {
             let _ = windows::Win32::Media::timeBeginPeriod(1);
@@ -507,7 +510,7 @@ impl App {
     pub(super) fn expand_tick(&mut self) {
         let Some(e) = &self.expand else { unsafe { let _ = KillTimer(Some(self.hwnd), TIMER_EXPAND); } return };
         let elapsed = e.start.elapsed().as_secs_f32();
-        let t = (elapsed / 0.26).min(1.0);
+        let t = (elapsed / 0.22).min(1.0);
         // Yumuşak başlayıp yumuşak biten geçiş.
         let k = if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(3) / 2.0 };
         let lerp = |a: i32, b: i32| a + ((b - a) as f32 * k).round() as i32;
@@ -516,16 +519,12 @@ impl App {
         if let Some(popup) = &self.popup {
             unsafe {
                 let _ = SetWindowPos(popup.hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
-                if let Some(ctrl) = &popup.ctrl {
-                    let header = (48.0 * self.scale()) as i32;
-                    let _ = ctrl.SetBounds(RECT { left: 0, top: header, right: r.right - r.left, bottom: r.bottom - r.top });
-                }
-                let _ = InvalidateRect(Some(popup.hwnd), None, false);
+                let _ = RedrawWindow(Some(popup.hwnd), None, None, RDW_INVALIDATE | RDW_UPDATENOW);
             }
         }
         // Büyüme bitince arkadaki sekme yüklenmişse (en geç 1,2 sn) önizleme kalkar.
         let ready = self.index_of(tab).is_none_or(|i| self.tabs[i].has_loaded && !self.tabs[i].loading);
-        if done && (ready || elapsed > 1.2) {
+        if done && (ready || elapsed > 0.6) {
             self.expand = None;
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_EXPAND);
@@ -553,12 +552,33 @@ impl App {
         }
     }
 
+    /// Bağlantı/dosya önizlemesi serbest bir penceredir: sürüklenir, arkadaki tarayıcı kullanılırken açık kalır.
+    pub(super) fn floating_preview(&self) -> bool {
+        matches!(self.surface, Some(super::overlay::Surface::Link(_) | super::overlay::Surface::File(_)))
+    }
+
+    /// Menü, pencere taşıma ve boyutlandırma gibi olaylarda geçici panelleri kapatır; önizleme kalır.
+    pub(super) fn close_transient(&mut self) {
+        if !self.floating_preview() { self.close_popup(); }
+    }
+
     pub(super) fn popup_message(&mut self, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         if self.popup.as_ref().map(|p| p.hwnd) != Some(hwnd) {
             return None;
         }
         if matches!(self.surface, Some(super::overlay::Surface::Link(_) | super::overlay::Surface::File(_))) {
             match msg {
+                // Başlık şeridi (düğmeler hariç) pencereyi taşır; çift tık büyütmez.
+                WM_NCHITTEST => {
+                    let mut pt = POINT { x: (lparam.0 & 0xffff) as i16 as i32, y: ((lparam.0 >> 16) & 0xffff) as i16 as i32 };
+                    let mut rc = RECT::default();
+                    unsafe { let _ = ScreenToClient(hwnd, &mut pt); let _ = GetClientRect(hwnd, &mut rc); }
+                    let scale = self.scale();
+                    let (x, y, width) = (pt.x as f32 / scale, pt.y as f32 / scale, rc.right as f32 / scale);
+                    return Some(LRESULT(if self.expand.is_none() && y < 48.0 && x < width - 175.0 { HTCAPTION as isize } else { HTCLIENT as isize }));
+                }
+                WM_NCLBUTTONDBLCLK => return Some(LRESULT(0)),
+                WM_ACTIVATE => return Some(LRESULT(0)),
                 WM_LBUTTONUP => {
                     let scale = self.scale();
                     let x = (lparam.0 & 0xffff) as i16 as f32 / scale;

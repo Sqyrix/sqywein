@@ -36,6 +36,13 @@ impl App {
         let height = height.min((work.bottom - work.top - 24).max(200));
         let x = ((owner.left + owner.right - width) / 2).clamp(work.left, (work.right - width).max(work.left));
         let y = ((owner.top + owner.bottom - height) / 2).clamp(work.top, (work.bottom - height).max(work.top));
+        // Site bilgileri: adres alanının solundaki simgeye bağlı küçük açılır pencere.
+        let (x,y,width,height)=if kind=="site"{
+            let a=self.px(self.layout().address);let mut pt=POINT{x:a.left,y:a.bottom};
+            unsafe{let _=ClientToScreen(self.hwnd,&mut pt);}
+            let w=(360.0*scale) as i32;let h=((560.0*scale) as i32).min(work.bottom-pt.y-(10.0*scale) as i32).max((240.0*scale) as i32);
+            (pt.x.clamp(work.left,(work.right-w).max(work.left)),(pt.y+(6.0*scale) as i32).min(work.bottom-h),w,h)
+        }else{(x,y,width,height)};
         let embedded=kind=="tabs";
         let bounds=self.px(self.layout().content);
         let (x,y,width,height)=if embedded{(bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top)}else{(x,y,width,height)};

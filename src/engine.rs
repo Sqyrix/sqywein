@@ -246,7 +246,7 @@ pub fn pop() -> Option<Event> {
     QUEUE.with(|q| q.borrow_mut().pop_front())
 }
 
-pub fn create_environment(user_data: &str, gpu: bool, shield: bool) -> Result<()> {
+pub fn create_environment(user_data: &str, gpu: bool, _shield: bool) -> Result<()> {
     let options = CoreWebView2EnvironmentOptions::default();
     unsafe {
         // Aynı siteyi paylaşan sekmeler aynı süreci kullansın.
@@ -254,11 +254,9 @@ pub fn create_environment(user_data: &str, gpu: bool, shield: bool) -> Result<()
         if !gpu {
             args.push_str(" --disable-gpu --disable-gpu-compositing");
         }
-        if shield {
-            // Üçüncü taraf çerezleri tamamen kapatılır (Chromium'un 3PC kapatma modu).
-            // Sitenin kendi çerezleri, yani oturumlar, etkilenmez.
-            args.push_str(" --test-third-party-cookie-phaseout --enable-features=TrackingProtection3pcd");
-        }
+        // Tracking prevention is controlled by the profile below. Chromium's
+        // experimental blanket 3PC phaseout also strips authenticated CDN
+        // manifest credentials (JW 232011), without any per-site recovery API.
         options.set_additional_browser_arguments(args);
         options.set_are_browser_extensions_enabled(true);
         // İnce, sayfanın üstünde süzülen modern kaydırma çubukları.
@@ -362,7 +360,7 @@ fn configure_mode(ctrl: &ICoreWebView2Controller, id: u32, background: u32, pref
             let _ = s4.SetIsPasswordAutosaveEnabled(false);
             let _ = s4.SetIsGeneralAutofillEnabled(prefs.autofill && !preview);
         }
-        apply_tracking(&view, if prefs.privacy_shield { "strict" } else { &prefs.tracking });
+        apply_tracking(&view, &prefs.tracking);
         apply_color_scheme(&view);
         // Sayfadaki sınıf/kimlik adlarını toplayıp genel gizleme kuralları için bildirir.
         let _ = view.AddScriptToExecuteOnDocumentCreated(
@@ -827,9 +825,8 @@ pub fn check_rest(view: &ICoreWebView2, id: u32, epoch: u64, discard: bool) {
 /// Arka plandaki sekme: düşük bellek hedefi ve dondurma.
 pub fn doze(view: &ICoreWebView2, id: u32, epoch: u64) {
     unsafe {
-        if let Ok(v19) = view.cast::<ICoreWebView2_19>() {
-            let _ = v19.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
-        }
+        // TrySuspend sets LOW itself; do not mix the two mechanisms. A hidden
+        // tab that cannot suspend still benefits from the existing LOW target.
         if let Ok(v3) = view.cast::<ICoreWebView2_3>() {
             let result = v3.TrySuspend(&TrySuspendCompletedHandler::create(Box::new(move |result, success| {
                 push(Event::Suspended(id, epoch, result.is_ok() && success));

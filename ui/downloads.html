@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'"><title>İndirmeler</title><link rel="stylesheet" href="/app.css"><script src="/app.js"></script></head>
-<body><main class="main" id="main" tabindex="-1"><div class="content"><h1>İndirmeler</h1><p class="subtitle">Dosyaların ve devam eden indirmelerin.</p><div class="toolbar"><label class="search"><span class="sr-only">İndirmelerde ara</span><input id="search" type="search" placeholder="İndirmelerde ara" autocomplete="off"></label><button id="folder" type="button">İndirilenler klasörünü aç</button></div><div class="page-actions"><button id="clear" class="quiet" type="button">Tamamlanan kayıtları temizle</button></div><div id="results" aria-busy="true"><p class="loading" role="status">İndirmeler yükleniyor…</p></div><p class="count">Kayıtları temizlemek, dosyaları bilgisayarından silmez.</p></div></main>
+<body><main class="main" id="main" tabindex="-1"><div class="content"><h1>İndirmeler</h1><p class="subtitle">Dosyaların ve devam eden indirmelerin.</p><div class="toolbar"><label class="search"><span class="sr-only">İndirmelerde ara</span><input id="search" type="search" placeholder="İndirmelerde ara" autocomplete="off"></label><button id="folder" type="button">İndirilenler klasörünü aç</button></div><div class="page-actions"><button id="clear" class="quiet" disabled type="button">Tamamlanan kayıtları temizle</button></div><div id="results" aria-busy="true"><p class="loading" role="status">İndirmeler yükleniyor…</p></div><p class="count">Kayıtları temizlemek, dosyaları bilgisayarından silmez.</p></div></main>
 <script>
 'use strict';
 initPage('downloads');
@@ -29,10 +29,11 @@ function downloadRow(item){
 }
 function render(){
   const restoreFocus=rememberFocus(results);
+  document.getElementById('clear').disabled=!items.some(item=>!['progress','paused'].includes(item.status));
   const query=search.value.trim().toLocaleLowerCase('tr-TR');
   const visible=items.filter(item => `${item.name} ${item.url} ${item.path}`.toLocaleLowerCase('tr-TR').includes(query)).sort((a,b) => (Date.parse(b.when)||0)-(Date.parse(a.when)||0));
   results.setAttribute('aria-busy','false');results.replaceChildren();
-  if(!visible.length){empty(results,query?'Sonuç bulunamadı':'İndirmelerin burada',query?'Başka bir dosya adı dene.':'İndirdiğin dosyalara buradan ulaşabilirsin.');restoreFocus();return;}
+  if(!visible.length){empty(results,query?'Sonuç bulunamadı':'İndirmelerin burada',query?'Başka bir dosya adı dene.':'Bir siteden dosya indirdiğinde burada görünür. Önceki dosyaların için İndirilenler klasörünü aç.');restoreFocus();return;}
   results.append(el('div',{class:'card list',role:'list','aria-label':'İndirilen dosyalar'},...visible.map(downloadRow)));
   restoreFocus();
 }
@@ -40,6 +41,7 @@ on('downloads.list',message => {items=message.items || [];render();});
 on('downloads.update',message => {
   if(!message.item)return;const index=items.findIndex(item => item.id===message.item.id);if(index<0){items.unshift(message.item);render();return;}
   const previous=items[index];items[index]=message.item;
+  document.getElementById('clear').disabled=!items.some(item=>!['progress','paused'].includes(item.status));
   // Keep every unrelated row and its keyboard focus intact during live updates.
   const old=[...results.querySelectorAll('[data-id]')].find(row => row.dataset.id===String(message.item.id));
   if(!old || previous.when!==message.item.when || previous.name!==message.item.name || previous.path!==message.item.path || previous.url!==message.item.url){render();return;}

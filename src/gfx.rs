@@ -530,6 +530,60 @@ impl Gfx {
     }
 }
 
+impl Gfx {
+    /// Opak bir zemin üstündeki yazı (adres alanı). Cam açıkken hedef saydam olduğu için
+    /// Direct2D ClearType kullanamaz; yazı opak küçük bir yüzeye ClearType ile çizilir,
+    /// önbelleğe alınır ve piksel ızgarasına oturtularak kopyalanır. Cam kapalıyken doğrudan çizilir.
+    pub fn text_on(&self, s: &str, r: Rect, font: Font, rgb: Rgb, bg: Rgb, align: Align) {
+        if !self.glass || self.opacity.get() < 0.999 { return self.text(s, r, font, rgb, align); }
+        let Some(t) = self.target.as_ref() else { return };
+        let k = self.dpi / 96.0;
+        let (x, y) = ((r.x * k).round(), (r.y * k).round());
+        let (pw, ph) = ((r.w * k).round().max(1.0) as u32, (r.h * k).round().max(1.0) as u32);
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            ("text_on", s, std::mem::discriminant(&font), rgb, bg, pw, ph, align as u8, self.dpi.to_bits()).hash(&mut h);
+            h.finish()
+        };
+        let cached = self.bitmaps.borrow_mut().get(&key).cloned();
+        let bitmap = match cached {
+            Some(b) => b,
+            None => {
+                let Some(b) = (unsafe { self.render_text_bitmap(t, s, font, rgb, bg, align, pw, ph) }) else { return self.text(s, r, font, rgb, align) };
+                self.bitmaps.borrow_mut().insert(key, b.clone());
+                b
+            }
+        };
+        let dest = D2D_RECT_F { left: x / k, top: y / k, right: (x + pw as f32) / k, bottom: (y + ph as f32) / k };
+        unsafe { t.DrawBitmap(&bitmap, Some(&dest), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None) };
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn render_text_bitmap(&self, t: &ID2D1HwndRenderTarget, s: &str, font: Font, rgb: Rgb, bg: Rgb, align: Align, pw: u32, ph: u32) -> Option<ID2D1Bitmap> {
+        let k = self.dpi / 96.0;
+        let size = D2D_SIZE_F { width: pw as f32 / k, height: ph as f32 / k };
+        let pixels = D2D_SIZE_U { width: pw, height: ph };
+        let format = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE };
+        let rt = t.CreateCompatibleRenderTarget(Some(&size), Some(&pixels), Some(&format), D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE).ok()?;
+        rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
+        if let Ok(params) = self.dwrite.CreateRenderingParams() { rt.SetTextRenderingParams(&params); }
+        let brush = rt.CreateSolidColorBrush(&color(rgb, 1.0), None).ok()?;
+        let fmt = self.format(font);
+        let _ = fmt.SetTextAlignment(match align {
+            Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
+            Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
+            Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
+        });
+        let wide: Vec<u16> = s.encode_utf16().collect();
+        rt.BeginDraw();
+        rt.Clear(Some(&color(bg, 1.0)));
+        rt.DrawText(&wide, fmt, &D2D_RECT_F { left: 0.0, top: 0.0, right: size.width, bottom: size.height }, &brush, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_GDI_NATURAL);
+        rt.EndDraw(None, None).ok()?;
+        rt.GetBitmap().ok()
+    }
+}
+
 unsafe fn text_format(dw: &IDWriteFactory, family: PCWSTR, weight: DWRITE_FONT_WEIGHT, size: f32) -> Result<IDWriteTextFormat> {
     let f = dw.CreateTextFormat(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("tr-tr"))?;
     f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;

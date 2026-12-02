@@ -40,7 +40,8 @@ function el(tag, attrs = {}, ...children) {
 const icons = {password:'\uE8D7',eye:'\uE7B3',copy:'\uE8C8',edit:'\uE70F',search:'\uE721',delete:'\uE74D',folder:'\uE8B7',open:'\uE8A7',close:'\uE8BB',star:'\uE734',pin:'\uE718',puzzle:'\uEA86',settings:'\uE713',history:'\uE81C',download:'\uE896'};
 function icon(name) { return el('span', {class:'icon','aria-hidden':'true'}, icons[name] || ''); }
 function action(label, fn, glyph, extra = {}) {
-  return el('button', {type:'button',title:label,'aria-label':label,class:glyph ? 'icon-button quiet' : '',onclick:fn,...extra}, glyph ? icon(glyph) : label);
+  const variant = glyph ? `icon-button quiet${glyph === 'delete' ? ' danger' : ''}` : 'secondary';
+  return el('button', {type:'button',title:label,'aria-label':label,class:variant,onclick:fn,...extra}, glyph ? icon(glyph) : label);
 }
 function host(url) { try { return new URL(url).hostname; } catch { return url || ''; } }
 function safeURL(url) { try { const parsed = new URL(url); return ['https:','http:','file:','about:','edge:'].includes(parsed.protocol) ? parsed.href : '#'; } catch { return '#'; } }

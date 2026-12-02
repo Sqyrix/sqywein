@@ -68,8 +68,11 @@ async function main(){
           if(name==='settings')await page.locator('#theme').selectOption(theme);
           else await page.evaluate(theme=>send('settings.set',{key:'theme',value:theme}),theme);
           await page.waitForFunction(theme=>document.documentElement.dataset.theme===theme,theme);
+          await page.waitForTimeout(160); // Allow control color transitions to settle before visual/state checks.
           check(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`${name} ${theme} no overflow at ${width}`);
           check(await page.evaluate(()=>document.documentElement.style.colorScheme)===(theme==='light'?'light':'dark'),`${name} ${theme} color scheme`);
+          const controls=await page.evaluate(()=>[...document.querySelectorAll('button:not(.switch):not(.title):not(.site-row)')].filter(b=>b.getClientRects().length).map(b=>{const s=getComputedStyle(b);return {height:b.getBoundingClientRect().height,radius:s.borderRadius,outline:s.outlineStyle};}));
+          check(controls.every(b=>b.height>=32&&b.radius==='7px'),`${name} ${theme} consistent button height/radius at ${width}`);
           if(name==='settings')await page.screenshot({path:path.join(artifacts,`theme-${theme}-${width}.png`),fullPage:true});
         }
       }
@@ -172,6 +175,19 @@ async function main(){
     await page.locator('#add-form [name=password]').fill('test-secret');
     await page.locator('#add-form button[type=submit]').click();
     check((await latest('passwords.add')).username==='test-user','password add protocol');
+    // Exercise all shared variants, including keyboard and disabled states.
+    await page.evaluate(()=>{
+      const fixture=el('div',{id:'control-fixture',class:'actions'});
+      for(const variant of ['primary','secondary','danger','ghost'])fixture.append(action(variant,()=>{},null,{class:variant}));
+      fixture.append(action('disabled',()=>window.unexpectedDisabledClick=true,null,{disabled:true}));document.querySelector('main').append(fixture);
+    });
+    const primary=page.locator('#control-fixture .primary');await primary.focus();await page.keyboard.press('Tab');await page.keyboard.press('Shift+Tab');
+    check(await primary.evaluate(b=>b.matches(':focus-visible')&&getComputedStyle(b).outlineStyle==='solid'),'keyboard focus ring on primary button');
+    const buttonBackground=await primary.evaluate(b=>getComputedStyle(b).backgroundColor);await primary.hover();await page.waitForTimeout(160);
+    check(buttonBackground!==await primary.evaluate(b=>getComputedStyle(b).backgroundColor),'primary hover state');
+    check(await page.locator('#control-fixture button:disabled').evaluate(b=>Number(getComputedStyle(b).opacity)<1),'disabled button visually distinct');
+    await page.locator('#control-fixture button:disabled').evaluate(b=>b.click());check(await page.evaluate(()=>!window.unexpectedDisabledClick),'disabled button cannot activate');
+    await page.locator('#control-fixture').evaluate(node=>node.remove());
     await page.emulateMedia({reducedMotion:'reduce'});await goto('downloads');check(await page.locator('.progress span').evaluate(node=>getComputedStyle(node).transitionDuration)==='0s','reduced motion');
     // Exercise a real WebView2-shaped bridge: mock must remain absent.
     const native=await context.newPage();native.on('pageerror',e=>errors.push(String(e)));
@@ -181,6 +197,10 @@ async function main(){
     await native.locator('.row a').click();check((await native.evaluate(()=>window.__posted.at(-1))).type==='open','native bridge posts');
     await native.goto(`${base}/downloads.html`);
     await native.evaluate(()=>window.__receive({data:{type:'downloads.list',items:[]}}));check(await native.locator('.empty').count()===1,'native empty downloads');
+    check(await native.locator('#clear').isDisabled(),'empty downloads disables clearing');
+    check(await native.locator('#folder').isEnabled(),'empty downloads keeps folder action usable');
+    await native.locator('#folder').click();check((await native.evaluate(()=>window.__posted.at(-1))).type==='downloads.openFolder','empty downloads opens system folder');
+    await native.locator('#search').fill('no-results');check(await native.locator('.empty').count()===1,'empty downloads search remains usable');await native.locator('#search').fill('');
     await native.evaluate(()=>window.__receive({data:{type:'downloads.update',item:{id:'native',name:'dosya.zip',url:'https://example.com',path:'C:/dosya.zip',status:'paused',received:1024,total:2048,when:new Date().toISOString()}}}));
     await native.getByRole('button',{name:'Sürdür',exact:true}).focus();
     await native.evaluate(()=>window.__receive({data:{type:'downloads.update',item:{id:'native',name:'dosya.zip',url:'https://example.com',path:'C:/dosya.zip',status:'paused',received:1536,total:2048,when:document.querySelector('.row').dataset.when || new Date().toISOString()}}}));

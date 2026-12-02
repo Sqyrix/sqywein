@@ -2,6 +2,19 @@
 
 Sqywein'in sürümden sürüme yenilikleri. En yenisi en üstte.
 
+## 0.5.3
+
+- **Site bilgileri** adres alanına bağlı küçük bir açılır pencere oldu: bağlantı/sertifika, bu siteye özel reklam engelleme seviyesi ve engellenen istek sayısı, kamera/mikrofon/konum/bildirim/pano izinleri, çerez ve site verilerini silme. Silince pencere kapanır ve sayfa yenilenir.
+- Adres alanındaki kalkan düğmesi kaldırıldı; reklam engelleme site bilgileri penceresinden yönetilir.
+- Adres alanındaki yazı cam açıkken de ClearType ile net çizilir (önceden gri tonlamalı ve pikselli görünüyordu); adres kutusu opak. Yazma kutusu da katmanlı pencere olmaktan çıktı.
+- Videoyu tam ekran yapınca dört kenarda kalan ince beyaz çizgi ve yuvarlak köşeler giderildi.
+- Bağlantı önizlemesi (Shift+tık) sürüklenebilir bir pencere oldu; arkadaki tarayıcı kullanılırken açık kalır. "Sekmede aç" büyümesi takılmadan oynar.
+- İndirmeler düğmesi araç çubuğunda her zaman görünür.
+- Yeni sekme kendi yerinde büyüyerek açılır; kapanan sekmenin yazısı komşu sekmelerle üst üste binmez.
+- YouTube reklam engelleme güncellendi (Shorts, gömülü videolar, canlı yayın, uyarı penceresi, sunucu tarafı reklamlar).
+- Bazı video oynatıcılardaki "Error Code: 232011": üçüncü taraf çerezlerini topyekûn kapatan deneysel motor bayrağı kaldırıldı; video dosyaları genel reklam kurallarından korunur. Veri gönderme kalkanı izleme korumasını artık zorla "Sıkı"ya çekmez.
+- İç sayfalarda (Ayarlar, İndirmeler, Geçmiş, Yer işaretleri, Şifreler, Uzantılar) tek tip düğme tasarımı; boş İndirmeler sayfası ne yapılacağını anlatır.
+
 ## 0.5.2
 
 - Arayüzde tek vurgu rengi mavi oldu; eski renk seçimleri veri kaybı olmadan maviye taşınır.

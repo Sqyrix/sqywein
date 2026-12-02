@@ -356,12 +356,8 @@ impl App {
                 self.layout_children();
             }
             "privacyShield" => {
-                // Çerez kuralı yeniden başlatınca, izleyici engeli hemen geçerli olur.
+                // Kalkan "satma/paylaşma" isteğini (GPC) gönderir; izleme koruması kendi seçimini korur.
                 st.privacy_shield = b;
-                let level = if b { "strict".to_string() } else { st.tracking.clone() };
-                if let Some(v) = self.any_view() {
-                    engine::apply_tracking(&v, &level);
-                }
             }
             "defaultZoom" => {
                 st.default_zoom = value.as_u64().or_else(|| text.parse().ok()).unwrap_or(0) as u32;

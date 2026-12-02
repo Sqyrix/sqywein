@@ -263,8 +263,6 @@ impl Tab {
 /// Kapanan sekmenin söner gibi küçülen izi.
 struct Ghost {
     rect: Rect,
-    label: String,
-    icon: Option<Rc<Image>>,
     active: bool,
     start: Instant,
 }
@@ -294,7 +292,6 @@ enum Hit {
     Share,
     Star,
     Update,
-    Shield,
     ZoomPill,
     AddExtension,
     Downloads,
@@ -337,7 +334,6 @@ struct Layout {
     address_text: Rect,
     star: Rect,
     translate: Option<Rect>,
-    shield: Option<Rect>,
     zoom_pill: Option<Rect>,
     add_ext: Option<Rect>,
     downloads: Option<Rect>,
@@ -539,6 +535,17 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 }
 
 /// Pencereye geri mesaj gönderen işlemler (boyut, odak, gösterme) durum bırakıldıktan sonra çalışır.
+/// Tam ekranda Windows'un 1 px kenar çizgisi ve yuvarlak köşeleri kaldırılır
+/// (açık temada videonun dört kenarında beyaz çizgi kalıyordu); çıkınca geri gelir.
+fn set_frame(hwnd: HWND, full_screen: bool) {
+    unsafe {
+        let border: u32 = if full_screen { 0xFFFF_FFFE } else { colorref(base()) };
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border as *const _ as _, 4);
+        let corner = if full_screen { DWMWCP_DONOTROUND } else { DWMWCP_ROUND };
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const _ as _, 4);
+    }
+}
+
 fn defer(f: impl FnOnce() + 'static) {
     DEFERRED.with(|d| d.borrow_mut().push(Box::new(f)));
 }
@@ -570,9 +577,9 @@ fn lerp_toward(cur: f32, target: f32, k: f32) -> f32 {
 // ---------- Başlatma ve mesaj döngüsü ----------
 
 unsafe fn create_edit(parent: HWND, instance: HINSTANCE, id: i32, cue: &str) -> Result<HWND> {
-    // Katmanlı çocuk pencere: GDI'nin yazısı camın üstünde de opak görünür.
+    // The pill is opaque: a normal child keeps GDI ClearType available.
     let edit = CreateWindowExW(
-        WS_EX_LAYERED,
+        WINDOW_EX_STYLE(0),
         w!("EDIT"),
         w!(""),
         WS_CHILD | WS_VISIBLE | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
@@ -585,7 +592,6 @@ unsafe fn create_edit(parent: HWND, instance: HINSTANCE, id: i32, cue: &str) -> 
         Some(instance),
         None,
     )?;
-    let _ = SetLayeredWindowAttributes(edit, COLORREF(0), 255, LWA_ALPHA);
     // Çift arabellekli çizim: yazarken zemin silinip yeniden yazılırken oluşan titreme yok.
     let _ = windows::Win32::UI::Shell::SetWindowSubclass(edit, Some(edit_subclass), 1, 0);
     let cue = wide(cue);
@@ -606,19 +612,49 @@ unsafe extern "system" fn edit_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
             if w > 0 && h > 0 {
                 let mem = CreateCompatibleDC(Some(hdc));
-                let bmp = CreateCompatibleBitmap(hdc, w, h);
-                let old = SelectObject(mem, bmp.into());
-                // Zemin rengi ve yazı rengi üst pencereden (WM_CTLCOLOREDIT) gelir.
-                let parent = GetParent(hwnd).unwrap_or_default();
-                let brush = HBRUSH(SendMessageW(parent, WM_CTLCOLOREDIT, Some(WPARAM(mem.0 as usize)), Some(LPARAM(hwnd.0 as isize))).0 as _);
-                FillRect(mem, &rc, brush);
+                let info = BITMAPINFO {
+                    bmiHeader: BITMAPINFOHEADER {
+                        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: w,
+                        biHeight: -h,
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        biCompression: BI_RGB.0,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                let mut bits = std::ptr::null_mut();
+                let bitmap = if mem.is_invalid() { None } else {
+                    CreateDIBSection(Some(hdc), &info, DIB_RGB_COLORS, &mut bits, None, 0).ok()
+                };
                 let _ = HideCaret(Some(hwnd));
-                SendMessageW(hwnd, WM_PRINTCLIENT, Some(WPARAM(mem.0 as usize)), Some(LPARAM(PRF_CLIENT as isize)));
-                let _ = BitBlt(hdc, 0, 0, w, h, Some(mem), 0, 0, SRCCOPY);
+                if let Some(bmp) = bitmap {
+                    let old = SelectObject(mem, bmp.into());
+                    let parent = GetParent(hwnd).unwrap_or_default();
+                    let brush = HBRUSH(SendMessageW(parent, WM_CTLCOLOREDIT, Some(WPARAM(mem.0 as usize)), Some(LPARAM(hwnd.0 as isize))).0 as _);
+                    FillRect(mem, &rc, brush);
+                    // Draw the native text/selection once against its final opaque color.
+                    SendMessageW(hwnd, WM_PRINTCLIENT, Some(WPARAM(mem.0 as usize)), Some(LPARAM(PRF_CLIENT as isize)));
+                    // GDI can clear alpha, including at glyph edges. Flush before touching
+                    // the bits, then make EVERY pixel opaque for DWM glass. Preserve the
+                    // ClearType RGB coverage; no color key or alpha blending is involved.
+                    let _ = GdiFlush();
+                    let pixels = std::slice::from_raw_parts_mut(bits.cast::<u32>(), w as usize * h as usize);
+                    for pixel in pixels {
+                        *pixel |= 0xFF00_0000;
+                    }
+                    let _ = BitBlt(hdc, 0, 0, w, h, Some(mem), 0, 0, SRCCOPY);
+                    SelectObject(mem, old);
+                    let _ = DeleteObject(bmp.into());
+                } else {
+                    // Keep the control usable if allocating the small paint buffer fails.
+                    SendMessageW(hwnd, WM_PRINTCLIENT, Some(WPARAM(hdc.0 as usize)), Some(LPARAM(PRF_CLIENT as isize)));
+                }
                 let _ = ShowCaret(Some(hwnd));
-                SelectObject(mem, old);
-                let _ = DeleteObject(bmp.into());
-                let _ = DeleteDC(mem);
+                if !mem.is_invalid() {
+                    let _ = DeleteDC(mem);
+                }
             }
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
@@ -805,6 +841,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 let bg = if is_start { search() } else { address_field() };
                 SetTextColor(hdc, COLORREF(colorref(ink())));
                 SetBkColor(hdc, COLORREF(colorref(bg)));
+                SetBkMode(hdc, OPAQUE);
                 let (address, search) = edit_brushes();
                 return LRESULT(if is_start { search.0 } else { address.0 } as isize);
             }
@@ -1025,7 +1062,7 @@ impl App {
             retired_auth: Vec::new(),
             downloads: Vec::new(),
             next_download: 1,
-            show_downloads: false,
+            show_downloads: true,
             dl_speed: HashMap::new(),
             download_pulse: None,
             cookies_restored: false,
@@ -1084,7 +1121,7 @@ impl App {
     fn update_glass(&mut self) {
         let want = self.app_active && !self.energy_saver && !crate::theme::high_contrast() && self.state.settings.glass && crate::theme::system_transparency();
         let on = apply_backdrop(self.hwnd, want) && want;
-        unsafe { let border = colorref(base()); let _ = DwmSetWindowAttribute(self.hwnd, DWMWA_BORDER_COLOR, &border as *const _ as _, 4); }
+        set_frame(self.hwnd, self.full_screen.is_some());
         crate::theme::set_glass(on);
         self.gfx.set_glass(on);
         self.invalidate();
@@ -1236,7 +1273,7 @@ impl App {
             }
             WM_MOVE => {
                 self.close_menu();
-                self.close_popup();
+                self.close_transient();
                 self.close_suggest();
                 self.refresh_accessibility();
                 None
@@ -1469,7 +1506,7 @@ impl App {
             unsafe { let _ = KillTimer(Some(self.hwnd), TIMER_ANIM); }
         }
         self.close_menu();
-        self.close_popup();
+        self.close_transient();
         self.close_suggest();
         self.invalidate();
     }
@@ -1737,12 +1774,6 @@ impl App {
             inner_right = r.x;
             r
         });
-        let shield = self.shield_visible().then(|| {
-            let w = self.shield_width();
-            let r = Rect::new(inner_right - w - 2.0, cy - 13.0, w, 26.0);
-            inner_right = r.x;
-            r
-        });
         let zoom_pill = self.zoom_label().map(|_| {
             let r = Rect::new(inner_right - 56.0, cy - 11.0, 52.0, 22.0);
             inner_right = r.x;
@@ -1812,7 +1843,6 @@ impl App {
             address_text,
             star,
             translate,
-            shield,
             zoom_pill,
             add_ext,
             downloads,
@@ -1887,7 +1917,7 @@ impl App {
                 DEFAULT_CHARSET,
                 OUT_DEFAULT_PRECIS,
                 CLIP_DEFAULT_PRECIS,
-                CLEARTYPE_QUALITY,
+                FONT_QUALITY(CLEARTYPE_NATURAL_QUALITY as u8),
                 (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
                 w!("Segoe UI Variable Text"),
             )
@@ -1954,7 +1984,7 @@ impl App {
                 return h;
             }
         }
-        for (r, h) in [(l.mode, Hit::Mode), (l.translate, Hit::Translate), (l.update, Hit::Update), (l.shield, Hit::Shield), (l.zoom_pill, Hit::ZoomPill), (l.add_ext, Hit::AddExtension), (l.downloads, Hit::Downloads)] {
+        for (r, h) in [(l.mode, Hit::Mode), (l.translate, Hit::Translate), (l.update, Hit::Update), (l.zoom_pill, Hit::ZoomPill), (l.add_ext, Hit::AddExtension), (l.downloads, Hit::Downloads)] {
             if r.is_some_and(|r| r.contains(x, y)) {
                 return h;
             }
@@ -2045,7 +2075,6 @@ impl App {
             Hit::Address => self.menu_command(MenuCmd::OpenLocation),
             Hit::Translate => self.open_translate(),
             Hit::Share => self.open_menu(MenuKind::Share),
-            Hit::Shield => self.open_menu(MenuKind::Shield),
             Hit::Update => self.apply_update(),
             Hit::ZoomPill => {
                 // Yakınlaştırmayı varsayılana döndürür.
@@ -2259,7 +2288,7 @@ impl App {
         let focus=unsafe{GetFocus()};
         self.menu_edit=(focus==self.edit||focus==self.start_edit).then_some(focus);
         self.close_menu();
-        self.close_popup();
+        self.close_transient();
         let l = self.layout();
         let (anchor_dip, items) = match kind {
             MenuKind::WebContext=>return,
@@ -2280,7 +2309,6 @@ impl App {
             }
             MenuKind::Downloads => (l.downloads.unwrap_or(l.menu), self.download_items()),
             MenuKind::BarOverflow => (l.bar_more.unwrap_or(l.menu), self.bar_overflow_items()),
-            MenuKind::Shield => (l.shield.unwrap_or(l.star), self.shield_menu_items()),
             MenuKind::SavePassword => (l.star, self.save_password_items()),
             MenuKind::TabContext => (l.menu, self.tab_menu_items()),
             MenuKind::Share => (l.share, self.share_menu_items()),
@@ -2349,16 +2377,7 @@ impl App {
                 unsafe { let _ = EndPaint(hwnd, &ps); }
                 Some(LRESULT(0))
             }
-            WM_LBUTTONDOWN if menu.begin_drag(lparam) => {
-                unsafe { SetCapture(hwnd); let _ = InvalidateRect(Some(hwnd), None, false); }
-                Some(LRESULT(0))
-            }
             WM_LBUTTONDOWN => { menu.begin_hold(lparam); Some(LRESULT(0)) }
-            WM_MOUSEMOVE if menu.dragging() => {
-                menu.drag_to(lparam);
-                unsafe { let _ = InvalidateRect(Some(hwnd), None, false); }
-                Some(LRESULT(0))
-            }
             WM_MOUSEMOVE => {
                 let part = menu.hit(lparam);
                 menu.cancel_hold_if_moved(part);
@@ -2374,15 +2393,6 @@ impl App {
                 menu.cancel_hold();
                 if menu.set_hover(None) {
                     unsafe { let _ = InvalidateRect(Some(hwnd), None, false); }
-                }
-                Some(LRESULT(0))
-            }
-            WM_LBUTTONUP if menu.dragging() => {
-                unsafe { let _ = ReleaseCapture(); }
-                let level = menu.end_drag();
-                unsafe { let _ = InvalidateRect(Some(hwnd), None, false); }
-                if let Some(level) = level {
-                    self.menu_command(MenuCmd::SetAdblockLevel(level));
                 }
                 Some(LRESULT(0))
             }
@@ -2445,15 +2455,6 @@ impl App {
                 if let Some(c) = ctrl {
                     let next = menu::zoom_step(self.tabs[self.active].zoom, cmd == MenuCmd::ZoomIn);
                     unsafe { let _ = c.SetZoomFactor(next); }
-                }
-                return;
-            }
-            MenuCmd::SetAdblockLevel(level) => {
-                // Mod değişince menü açık kalır, sayfa yenilenir.
-                self.set_site_level(level);
-                let items = self.shield_menu_items();
-                if let Some(m) = &mut self.menu {
-                    m.set_items(items);
                 }
                 return;
             }
@@ -2575,6 +2576,10 @@ impl App {
         }
         self.dirty = true;
         self.activate(at);
+        // Yeni sekmenin kartı kendi yerinde, içeriğiyle birlikte büyür (önceki sekmeden kaymaz).
+        if motion_enabled() {
+            if let Some(r) = self.layout().tabs.get(at) { self.selection_x = r.x; self.selection_w = 0.0; }
+        }
         self.animate();
     }
 
@@ -2600,8 +2605,7 @@ impl App {
         // Kapanan sekme yerinde sönerek küçülür.
         let l = self.layout();
         if let Some(r) = self.shown_tabs(&l).get(i) {
-            let t = &self.tabs[i];
-            self.ghosts.push(Ghost { rect: *r, label: t.label(), icon: t.icon.clone(), active: i == self.active, start: Instant::now() });
+            self.ghosts.push(Ghost { rect: *r, active: i == self.active, start: Instant::now() });
         }
         let mut tab = self.tabs.remove(i);
         self.hello_pending.retain(|(id, _)| *id != tab.id);
@@ -3214,11 +3218,13 @@ impl App {
                 let _ = GetMonitorInfoW(monitor, &mut info);
                 let r = info.rcMonitor;
                 SetWindowLongPtrW(hwnd, GWL_STYLE, (WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN).0 as isize);
+                set_frame(hwnd, true);
                 let _ = SetWindowPos(hwnd, Some(HWND_TOP), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
             });
         } else if let Some(fs) = self.full_screen.take() {
             defer(move || unsafe {
                 SetWindowLongPtrW(hwnd, GWL_STYLE, (WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_VISIBLE | WS_CLIPCHILDREN).0 as isize);
+                set_frame(hwnd, false);
                 let _ = SetWindowPlacement(hwnd, &fs.placement);
                 let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER);
             });
@@ -3441,8 +3447,9 @@ impl App {
         for ghost in &self.ghosts {
             let p = ease_out(ghost.progress());
             let r = Rect::new(ghost.rect.x, ghost.rect.y, ghost.rect.w * (1.0 - p), ghost.rect.h);
-            g.set_opacity(1.0 - p);
-            self.paint_tab(r, None, &ghost.label, ghost.icon.as_deref(), ghost.active, false, false);
+            // Yalnızca kartın izi söner; yazısı komşu sekmelerin yazısıyla üst üste binmesin.
+            g.set_opacity((1.0 - p) * (1.0 - p));
+            self.paint_tab(r, None, "", None, ghost.active, false, false);
         }
         g.set_opacity(1.0);
         if let Some(r) = l.mode {
@@ -3600,7 +3607,8 @@ impl App {
         if focused {
             g.round_alpha(Rect::new(l.address.x - 3.0, l.address.y - 3.0, l.address.w + 6.0, l.address.h + 6.0), 21.0, accent(), 0.35);
         }
-        if editing {
+        // Camda da opak (Chrome'daki gibi): yazı ClearType ile net çizilebilsin.
+        if editing || g.is_glass() {
             g.round(l.address, 18.0, address_field());
         } else {
             let lift = self.hover_amount(Hit::Address);
@@ -3638,7 +3646,7 @@ impl App {
                 self.field_button(Rect::new(x,l.address.y,24.0,l.address.h),Hit::SiteInfo);
                 g.text(ICON_SHIELD,Rect::new(x,l.address.y,24.0,l.address.h),Font::SmallIcon,muted(),Align::Center);
             }
-            g.text(&shown, Rect::new(gx, l.address.y, tw + 2.0, l.address.h), Font::Ui, ink(), Align::Left);
+            g.text_on(&shown, Rect::new(gx, l.address.y + 4.0, tw + 2.0, l.address.h - 8.0), Font::Ui, ink(), address_field(), Align::Left);
         }
         // Yükleniyor (Safari gibi): alanın altında soldan dolan mavi çizgi.
         // Süre ilerledikçe yavaşlayarak %90'a yaklaşır; sayfa bitince kaybolur.
@@ -3656,9 +3664,6 @@ impl App {
 
         if let Some(r) = l.translate {
             self.paint_translate(r);
-        }
-        if let Some(r) = l.shield {
-            self.paint_shield(r);
         }
         // Yıldız: sayfa yer işaretlerindeyse dolu ve vurgu renginde.
         let can_star = !tab.url.is_empty() && !url::is_internal(&tab.url);

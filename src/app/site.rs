@@ -44,7 +44,7 @@ impl App {
         let Some(panel) = self.surface_view() else {
             return;
         };
-        let value = json!({"type":"site.info","origin":origin,"security":t.security,"private":t.private,"http":t.url.starts_with("http://"),"runtime":self.env.as_ref().map(|env|engine::string(|p|unsafe{env.BrowserVersionString(p)})).unwrap_or_default()});
+        let value = json!({"type":"site.info","origin":origin,"security":t.security,"private":t.private,"http":t.url.starts_with("http://"),"adblock":{"level":crate::adblock::level_for(&t.url),"default":self.state.settings.adblock_level,"blocked":crate::adblock::blocked_count(t.id)},"zoom":(t.zoom*100.0).round(),"runtime":self.env.as_ref().map(|env|engine::string(|p|unsafe{env.BrowserVersionString(p)})).unwrap_or_default()});
         engine::post_json(&panel, &value.to_string());
         engine::site_permissions(&view, id, epoch, origin);
     }
@@ -93,6 +93,16 @@ impl App {
                 engine::clear_site(&view, profile, id, epoch, origin);
             }
             "overlay.site.refresh" => self.refresh_site_info(),
+            "overlay.site.adblock" => {
+                if let Some(level) = msg["level"].as_u64().filter(|l| *l <= crate::adblock::COMPLETE as u64) {
+                    self.set_site_level(level as u8);
+                    self.refresh_site_info();
+                }
+            }
+            "overlay.site.settings" => {
+                self.close_popup();
+                self.new_tab(format!("{}#privacy", url::internal("settings")), None);
+            }
             _ => {}
         }
     }
@@ -110,13 +120,19 @@ impl App {
         if self.state.current_profile == profile {
             self.snapshot_cookies();
         }
-        if self
+        let Some((_, _, _, view)) = self
             .site_target()
-            .is_some_and(|(i, e, o, _)| i == id && e == epoch && o == origin)
-        {
-            if let Some(panel) = self.surface_view() {
-                engine::post_json(&panel, &json!({"type":"site.cleared","ok":ok}).to_string());
-            }
+            .filter(|(i, e, o, _)| *i == id && *e == epoch && o == origin)
+        else {
+            return;
+        };
+        if ok {
+            // Silindi: panel kapanır, sayfa temiz verilerle yeniden yüklenir.
+            self.close_popup();
+            unsafe { let _ = view.Reload(); }
+            self.focus_content();
+        } else if let Some(panel) = self.surface_view() {
+            engine::post_json(&panel, &json!({"type":"site.cleared","ok":ok}).to_string());
         }
     }
 }

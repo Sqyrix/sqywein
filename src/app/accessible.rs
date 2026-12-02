@@ -22,7 +22,6 @@ impl App {
             (Hit::Share, 11, "Sayfayı paylaş".into()),
             (Hit::Downloads, 12, "İndirmeler".into()),
             (Hit::Translate, 13, "Çeviri".into()),
-            (Hit::Shield, 14, "Gizlilik ve reklam engelleme".into()),
             (Hit::Min, 15, "Küçült".into()),
             (Hit::Max, 16, "Büyüt veya geri al".into()),
             (Hit::Close, 17, "Pencereyi kapat".into()),

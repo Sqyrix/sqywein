@@ -45,19 +45,13 @@ const ANNOYANCE_LISTS: &[(&str, &str, bool)] = &[
 /// Filtreleme modları.
 pub const OFF: u8 = 0;
 /// Yalnızca ağ istekleri (reklam ve izleyici sunucuları).
+#[allow(dead_code)] // Ayarlar sayfası bu değeri sayı olarak gönderir.
 pub const BASIC: u8 = 1;
 /// İstekler + reklam kutularını gizleme + YouTube modülü.
 pub const OPTIMAL: u8 = 2;
 /// İdeal + çerez uyarıları ve rahatsız edici öğeler.
 pub const COMPLETE: u8 = 3;
 
-pub const LEVEL_NAMES: [&str; 4] = ["Kapalı", "Temel", "İdeal", "Tam"];
-pub const LEVEL_HINTS: [&str; 4] = [
-    "Bu sitede hiçbir şey engellenmez",
-    "Reklam ve izleyici istekleri engellenir",
-    "Reklamlar, boş kutular ve YouTube",
-    "İdeal + çerez uyarıları",
-];
 
 pub use adblock::Engine as AdEngine;
 pub type Engine = AdEngine;
@@ -181,7 +175,37 @@ pub fn level_for(page_url: &str) -> u8 {
 }
 
 fn check(engine: &RefCell<Option<Engine>>, req: &Request) -> bool {
-    engine.borrow().as_ref().is_some_and(|e| e.check_network_request(req).should_block())
+    engine.borrow().as_ref().is_some_and(|e| {
+        if !e.check_network_request(req).should_block() { return false; }
+        if !is_playback_request(&req.url, &req.request_type) { return true; }
+        // Generic URL patterns ("/tracking/", "banner", etc.) also match signed
+        // CDN media URLs. Keep dedicated ad-host blocks, but do not turn an
+        // otherwise valid playlist/segment into a synthetic 403 without CORS.
+        // Do not infer media from the query: ?file=movie.m3u8 can be a script.
+        let Some(authority) = req.url.find("://").map(|i| i + 3) else { return true };
+        let end = req.url[authority..].find('/').map_or(req.url.len(), |i| authority + i);
+        let host_url = format!("{}/", &req.url[..end]);
+        if let Ok(mut parsed) = Request::new(&host_url, &host_url, "media", "get") {
+            // Rebuild tokens as well, preserving the initiating site's party
+            // and domain information for domain-scoped ad-host rules.
+            parsed.request_type = req.request_type.clone();
+            parsed.source_hostname_hashes = req.source_hostname_hashes.clone();
+            parsed.is_third_party = req.is_third_party;
+            return e.check_network_request(&parsed).should_block();
+        }
+        true
+    })
+}
+
+fn is_playback_request(url: &str, kind: &adblock::request::RequestType) -> bool {
+    use adblock::request::RequestType;
+    if !matches!(kind, RequestType::Media | RequestType::Xmlhttprequest | RequestType::Other) { return false; }
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let path = path.split_once("://").and_then(|(_, s)| s.find('/').map(|i| &s[i..])).unwrap_or("");
+    // Explicit ad paths still go through the full filter engine.
+    if path.split('/').any(|s| ["ad", "ads", "pagead", "adserver", "vast", "vmap"].iter().any(|ad| s.eq_ignore_ascii_case(ad))) { return false; }
+    matches!(kind, RequestType::Media) || path.rsplit('.').next().is_some_and(|ext|
+        ["m3u8", "m3u", "mpd", "ts", "m4s", "mp4", "m4a", "aac", "webm", "cmfv", "cmfa"].iter().any(|e| ext.eq_ignore_ascii_case(e)))
 }
 
 /// İstek engellenmeli mi? `kind`: adblock istek türü ("script", "image", ...).
@@ -332,36 +356,91 @@ pub const COLLECTOR_SCRIPT: &str = r#"(() => {
 /// YouTube modülü: oynatıcı yanıtlarındaki reklam alanlarını budar, yine de
 /// reklam gelirse sessize alıp atlar ve reklam kutularını gizler.
 pub const YOUTUBE_SCRIPT: &str = r#"(() => {
-  if (!/(^|\.)youtube\.com$/.test(location.hostname)) return;
+  if (!/(^|\.)(youtube\.com|youtube-nocookie\.com)$/.test(location.hostname)) return;
   if (window.__sqYt?.setEnabled) { window.__sqYt.setEnabled(true); return; }
   let enabled = true, timer = 0, savedMute = null;
   const KEYS = ['adPlacements', 'playerAds', 'adSlots', 'adBreakHeartbeatParams', 'adBreakParams'];
-  const strip = o => {
+  // Targeted equivalents of uBO json-prune/set/trusted-rpfr. Do not load
+  // arbitrary downloaded JS: adblock-rust does not implement uBO's current
+  // resource dependencies, conditional preprocessing or trusted edit grammar.
+  // Sources: uAssets filters/filters.txt and filters/quick-fixes.txt (2026-12).
+  const strip = (o, depth = 0) => {
     if (!enabled || !o || typeof o !== 'object') return o;
+    if (depth > 8) return o;
+    if (Array.isArray(o)) { for (const v of o) strip(v, depth + 1); return o; }
     for (const k of KEYS) if (k in o) delete o[k];
-    if (o.playerResponse) strip(o.playerResponse);
+    // Follow only known response envelopes; never walk streamingData, signed
+    // URLs, captions, DRM or arbitrary user/account objects.
+    for (const k of ['playerResponse','response','endpoint','watchEndpoint','unserializedPrefetchData','reelWatchSequenceResponse']) {
+      if (o[k]) strip(o[k], depth + 1);
+    }
+    if (Array.isArray(o.entries)) o.entries = o.entries.filter(v => !v?.command?.reelWatchEndpoint?.adClientParams?.isAd);
     return o;
   };
   const parse = JSON.parse;
-  JSON.parse = function () { return strip(parse.apply(this, arguments)); };
-  let initial = window.ytInitialPlayerResponse;
-  try { Object.defineProperty(window, 'ytInitialPlayerResponse', {configurable:true,get:()=>initial,set:v=>{initial=strip(v);}}); strip(initial); } catch {}
+  const stringify = JSON.stringify;
+  const proxy = (target, call) => new Proxy(target, {apply:call});
+  JSON.parse = proxy(parse, (target, self, args) => strip(Reflect.apply(target, self, args)));
+  for (const key of ['ytInitialPlayerResponse','playerResponse','ytInitialData','ytInitialReelWatchSequenceResponse']) {
+    let initial = window[key];
+    try { Object.defineProperty(window, key, {configurable:true,get:()=>initial,set:v=>{initial=strip(v);}}); strip(initial); } catch {}
+  }
+  const isPlayer = url => {
+    if (!url) return false;
+    try {
+      const u = new URL(url, location.href);
+      return /(^|\.)(youtube\.com|youtube-nocookie\.com)$/.test(u.hostname)
+        && (/^\/youtubei\/v1\/(player|next|reel\w*(?:\/reel_\w+)?|get_watch|navigation\/resolve_url)$/.test(u.pathname)
+          || /^\/(playlist|watch|get_video_info)$/.test(u.pathname));
+    } catch { return false; }
+  };
+  const stripText = text => {
+    if (!enabled || typeof text !== 'string' || !/"(?:adPlacements|playerAds|adSlots|adBreakHeartbeatParams|adBreakParams|entries)"/.test(text)) return text;
+    try { return stringify(strip(parse(text))); } catch { return text; } // XSSI/streaming/non-JSON: fail open.
+  };
   // Preserve Response.url, headers, cloning and streaming instead of constructing
   // a different Response around a rewritten body.
   const responseJson = Response.prototype.json;
-  Response.prototype.json = async function () {
-    const value = await responseJson.apply(this, arguments);
-    return /\/youtubei\/v1\/(player|next|reel)/.test(this.url) ? strip(value) : value;
-  };
-  const response = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype,'response');
-  if (response?.get && response.configurable) {
-    try { Object.defineProperty(XMLHttpRequest.prototype,'response',{...response,get(){const value=response.get.call(this);return /\/youtubei\/v1\/(player|next|reel)/.test(this.responseURL)?strip(value):value;}}); } catch {}
+  Response.prototype.json = proxy(responseJson, (target, self, args) => {
+    const pending = Reflect.apply(target, self, args);
+    return isPlayer(self.url) ? pending.then(strip) : pending;
+  });
+  const responseText = Response.prototype.text;
+  Response.prototype.text = proxy(responseText, (target, self, args) => {
+    const pending = Reflect.apply(target, self, args);
+    return isPlayer(self.url) ? pending.then(stripText) : pending;
+  });
+  for (const key of ['response','responseText']) {
+    const descriptor = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype,key);
+    if (!descriptor?.get || !descriptor.configurable) continue;
+    // Preserve brand checks, responseType restrictions, constructor/prototype
+    // identity and native-looking function name/length/toString via Proxy.
+    const get = proxy(descriptor.get, (target, self, args) => {
+      const value = Reflect.apply(target, self, args);
+      if (!enabled || !isPlayer(self.responseURL)) return value;
+      return typeof value === 'string' ? stripText(value) : strip(value);
+    });
+    try { Object.defineProperty(XMLHttpRequest.prototype,key,{...descriptor,get}); } catch {}
   }
   const css = '#masthead-ad,ytd-ad-slot-renderer,ytd-in-feed-ad-layout-renderer,ytd-banner-promo-renderer,'
     + 'ytd-promoted-sparkles-web-renderer,ytd-display-ad-renderer,ytd-companion-slot-renderer,#player-ads,'
     + 'ytd-statement-banner-renderer,.ytp-ad-overlay-container,ytd-rich-item-renderer:has(ytd-ad-slot-renderer),'
     + 'ytd-reel-video-renderer:has(.ytd-ad-slot-renderer){display:none!important}';
-  let style;
+  let style, retry = '', retryVideo = '';
+  const premium = () => window.ytInitialData?.topbar?.desktopTopbarRenderer?.logo?.topbarLogoRenderer?.iconImage?.iconType === 'YOUTUBE_PREMIUM_LOGO'
+    || document.getElementById('masthead')?.getAttribute('logo-type') === 'YOUTUBE_PREMIUM_LOGO';
+  // A bounded retry only for YouTube's explicit ad-blocker-not-allowed error.
+  // Never mark UNPLAYABLE as OK, disable attestation/serverContractsSkip, or
+  // reload login/age/region/captcha failures. They need the real server reply.
+  JSON.stringify = proxy(stringify, (target, self, args) => {
+    const value = args[0];
+    if (enabled && retry && !premium() && value?.videoId === retryVideo && value?.playbackContext?.contentPlaybackContext
+        && value?.context?.client?.clientName === 'WEB' && !value.attestationRequest) {
+      const client = {...value.context.client,clientScreen:'CHANNEL'};
+      args = [{...value,context:{...value.context,client}},...args.slice(1)];
+    }
+    return Reflect.apply(target, self, args);
+  });
   const restoreMute = () => { if(savedMute){if(savedMute.video.muted)savedMute.video.muted=savedMute.muted;savedMute=null;} };
   const tick = () => {
     timer=0; if(!enabled)return;
@@ -375,24 +454,47 @@ pub const YOUTUBE_SCRIPT: &str = r#"(() => {
       }
     }
     const player=document.querySelector('.html5-video-player');
-    if(player?.classList.contains('ad-showing')){
+    try {
+      const data=player?.getPlayerResponse?.(), progress=player?.getProgressState?.();
+      const id=data?.videoDetails?.videoId, error=data?.playabilityStatus?.errorScreen;
+      const reason=stringify(error || {});
+      if(data?.playabilityStatus?.status==='OK')retryVideo='';
+      if (id && !premium() && !data.videoDetails.isLive && !data.videoDetails.isLiveContent && !location.pathname.startsWith('/shorts/')) {
+        if(data.playabilityStatus?.status==='UNPLAYABLE' && !error?.playerErrorMessageRenderer?.playerCaptchaViewModel
+            && reason.includes('https://support.google.com/youtube/answer/3037019') && reason.includes('WEB_PAGE_TYPE_UNKNOWN')
+            && retry!==id && typeof player.loadVideoById==='function') {
+          retry=id;retryVideo=id;
+          player.loadVideoById(id,Math.max(0,Number(progress?.current)||Number(data.playerConfig?.playbackStartConfig?.startSeconds)||0));
+        }
+        // SSAP segments share the content CDN. Only the player's explicit ad
+        // diagnostic authorizes a seek; never infer ads from a CDN URL.
+        if(player.getStatsForNerds?.()?.debug_info?.startsWith('SSAP, AD')
+            && progress?.duration>0 && progress.duration<600 && progress.current<progress.duration
+            && Number.isFinite(progress.duration)) player.seekTo?.(progress.duration);
+      }
+    } catch {}
+    if(player?.classList.contains('ad-showing')&&!premium()){
       const video=player.querySelector('video');
       if(video){
         if(savedMute?.video!==video){restoreMute();savedMute={video,muted:video.muted};}
         video.muted=true;
-        try{if(Number.isFinite(video.duration)&&video.duration>0&&video.duration<600)video.currentTime=video.duration;}catch{}
+        try{const details=player.getPlayerResponse?.()?.videoDetails;if(!premium()&&!details?.isLive&&!details?.isLiveContent&&Number.isFinite(video.duration)&&video.duration>0&&video.duration<600)video.currentTime=video.duration;}catch{}
       }
       for(const button of player.querySelectorAll('.ytp-skip-ad-button,.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-skip-ad-button-v2'))button.click();
     }else restoreMute();
-    timer=setTimeout(tick,document.hidden?1500:500);
+    // Idle hidden tabs do no polling. Finish an in-flight mute/skip cycle so
+    // background playback cannot remain muted when the real content resumes.
+    if(!document.hidden||savedMute)timer=setTimeout(tick,document.hidden?1500:500);
   };
-  const observer=new MutationObserver(()=>{if(enabled&&!timer)timer=setTimeout(tick,100);});
+  const observer=new MutationObserver(()=>{if(enabled&&!document.hidden&&!timer)timer=setTimeout(tick,100);});
   const setEnabled = on => {
     enabled=!!on;clearTimeout(timer);timer=0;observer.disconnect();
     if(!enabled){style?.remove();restoreMute();return;}
     observer.observe(document,{childList:true,subtree:true});tick();
   };
   window.__sqYt={setEnabled};
+  document.addEventListener('playing',()=>{if(enabled&&!timer)timer=setTimeout(tick,100);},true);
+  document.addEventListener('visibilitychange',()=>{clearTimeout(timer);timer=0;if(enabled&&!document.hidden)tick();});
   document.addEventListener('yt-navigate-finish',()=>{if(enabled){clearTimeout(timer);timer=setTimeout(tick,0);}});
   setEnabled(true);
 })();"#;
@@ -480,7 +582,7 @@ pub fn request_kind(context: i32, is_document_of_page: bool) -> &'static str {
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT => "font",
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT => "script",
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST => "xhr",
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH => "fetch",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH => "xmlhttprequest",
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET => "websocket",
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING => "ping",
         _ => "other",
@@ -528,6 +630,32 @@ mod tests {
         assert!(generic);
         let css = generic_css("https://example.com/", &["sponsored-box".into()], &[], &exceptions).unwrap();
         assert!(css.iter().any(|s| s.contains(".sponsored-box")));
+    }
+
+    #[test]
+    fn media_cdn_generic_rules_do_not_break_manifests_or_segments() {
+        let mut set = FilterSet::new(false);
+        set.add_filter_list("/tracking/\n/banner\n||ads.example^\n/ads/\n||scoped-ads.example^$domain=example.com\n".into(), ParseOptions::default());
+        install(Engine::new_with_filter_set(set), None);
+        set_enabled(true);
+        set_levels(COMPLETE, []);
+        set_page(42, "https://example.com/watch");
+        for (url, kind) in [
+            ("https://cdn.example/tracking/master.m3u8?token=secret", "xmlhttprequest"),
+            ("https://cdn.example/banner/manifest.mpd", "xmlhttprequest"),
+            ("https://cdn.example/tracking/chunk.m4s", "xmlhttprequest"),
+            ("https://cdn.example/tracking/segment.TS?x=1", "xmlhttprequest"),
+            ("https://cdn.example/tracking/opaque-signed-resource", "media"),
+        ] { assert!(!should_block(42, url, kind), "{url}"); }
+        for (url, kind) in [
+            ("https://ads.example/ad.m3u8", "xmlhttprequest"),
+            ("https://scoped-ads.example/master.m3u8", "media"),
+            ("https://cdn.example/ads/master.m3u8", "xmlhttprequest"),
+            ("https://cdn.example/ADS/master.m3u8", "xmlhttprequest"),
+            ("https://cdn.example/tracking/code.js?file=master.m3u8", "script"),
+            ("https://cdn.example/tracking/pixel", "image"),
+        ] { assert!(should_block(42, url, kind), "{url}"); }
+        assert_eq!(request_kind(webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH.0, false), "xmlhttprequest");
     }
 
     /// Betikleri dosyaya yazar; `node --check` ile doğrulanır.
