@@ -577,9 +577,9 @@ fn lerp_toward(cur: f32, target: f32, k: f32) -> f32 {
 // ---------- Başlatma ve mesaj döngüsü ----------
 
 unsafe fn create_edit(parent: HWND, instance: HINSTANCE, id: i32, cue: &str) -> Result<HWND> {
-    // The pill is opaque: a normal child keeps GDI ClearType available.
+    // Katmanlı çocuk pencere: GDI'nin yazısı camın üstünde de opak görünür.
     let edit = CreateWindowExW(
-        WINDOW_EX_STYLE(0),
+        WS_EX_LAYERED,
         w!("EDIT"),
         w!(""),
         WS_CHILD | WS_VISIBLE | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
@@ -592,6 +592,7 @@ unsafe fn create_edit(parent: HWND, instance: HINSTANCE, id: i32, cue: &str) -> 
         Some(instance),
         None,
     )?;
+    let _ = SetLayeredWindowAttributes(edit, COLORREF(0), 255, LWA_ALPHA);
     // Çift arabellekli çizim: yazarken zemin silinip yeniden yazılırken oluşan titreme yok.
     let _ = windows::Win32::UI::Shell::SetWindowSubclass(edit, Some(edit_subclass), 1, 0);
     let cue = wide(cue);
@@ -612,49 +613,19 @@ unsafe extern "system" fn edit_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
             if w > 0 && h > 0 {
                 let mem = CreateCompatibleDC(Some(hdc));
-                let info = BITMAPINFO {
-                    bmiHeader: BITMAPINFOHEADER {
-                        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                        biWidth: w,
-                        biHeight: -h,
-                        biPlanes: 1,
-                        biBitCount: 32,
-                        biCompression: BI_RGB.0,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                };
-                let mut bits = std::ptr::null_mut();
-                let bitmap = if mem.is_invalid() { None } else {
-                    CreateDIBSection(Some(hdc), &info, DIB_RGB_COLORS, &mut bits, None, 0).ok()
-                };
+                let bmp = CreateCompatibleBitmap(hdc, w, h);
+                let old = SelectObject(mem, bmp.into());
+                // Zemin rengi ve yazı rengi üst pencereden (WM_CTLCOLOREDIT) gelir.
+                let parent = GetParent(hwnd).unwrap_or_default();
+                let brush = HBRUSH(SendMessageW(parent, WM_CTLCOLOREDIT, Some(WPARAM(mem.0 as usize)), Some(LPARAM(hwnd.0 as isize))).0 as _);
+                FillRect(mem, &rc, brush);
                 let _ = HideCaret(Some(hwnd));
-                if let Some(bmp) = bitmap {
-                    let old = SelectObject(mem, bmp.into());
-                    let parent = GetParent(hwnd).unwrap_or_default();
-                    let brush = HBRUSH(SendMessageW(parent, WM_CTLCOLOREDIT, Some(WPARAM(mem.0 as usize)), Some(LPARAM(hwnd.0 as isize))).0 as _);
-                    FillRect(mem, &rc, brush);
-                    // Draw the native text/selection once against its final opaque color.
-                    SendMessageW(hwnd, WM_PRINTCLIENT, Some(WPARAM(mem.0 as usize)), Some(LPARAM(PRF_CLIENT as isize)));
-                    // GDI can clear alpha, including at glyph edges. Flush before touching
-                    // the bits, then make EVERY pixel opaque for DWM glass. Preserve the
-                    // ClearType RGB coverage; no color key or alpha blending is involved.
-                    let _ = GdiFlush();
-                    let pixels = std::slice::from_raw_parts_mut(bits.cast::<u32>(), w as usize * h as usize);
-                    for pixel in pixels {
-                        *pixel |= 0xFF00_0000;
-                    }
-                    let _ = BitBlt(hdc, 0, 0, w, h, Some(mem), 0, 0, SRCCOPY);
-                    SelectObject(mem, old);
-                    let _ = DeleteObject(bmp.into());
-                } else {
-                    // Keep the control usable if allocating the small paint buffer fails.
-                    SendMessageW(hwnd, WM_PRINTCLIENT, Some(WPARAM(hdc.0 as usize)), Some(LPARAM(PRF_CLIENT as isize)));
-                }
+                SendMessageW(hwnd, WM_PRINTCLIENT, Some(WPARAM(mem.0 as usize)), Some(LPARAM(PRF_CLIENT as isize)));
+                let _ = BitBlt(hdc, 0, 0, w, h, Some(mem), 0, 0, SRCCOPY);
                 let _ = ShowCaret(Some(hwnd));
-                if !mem.is_invalid() {
-                    let _ = DeleteDC(mem);
-                }
+                SelectObject(mem, old);
+                let _ = DeleteObject(bmp.into());
+                let _ = DeleteDC(mem);
             }
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
@@ -841,7 +812,6 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 let bg = if is_start { search() } else { address_field() };
                 SetTextColor(hdc, COLORREF(colorref(ink())));
                 SetBkColor(hdc, COLORREF(colorref(bg)));
-                SetBkMode(hdc, OPAQUE);
                 let (address, search) = edit_brushes();
                 return LRESULT(if is_start { search.0 } else { address.0 } as isize);
             }
@@ -1917,7 +1887,7 @@ impl App {
                 DEFAULT_CHARSET,
                 OUT_DEFAULT_PRECIS,
                 CLIP_DEFAULT_PRECIS,
-                FONT_QUALITY(CLEARTYPE_NATURAL_QUALITY as u8),
+                CLEARTYPE_QUALITY,
                 (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
                 w!("Segoe UI Variable Text"),
             )
@@ -3607,8 +3577,7 @@ impl App {
         if focused {
             g.round_alpha(Rect::new(l.address.x - 3.0, l.address.y - 3.0, l.address.w + 6.0, l.address.h + 6.0), 21.0, accent(), 0.35);
         }
-        // Camda da opak (Chrome'daki gibi): yazı ClearType ile net çizilebilsin.
-        if editing || g.is_glass() {
+        if editing {
             g.round(l.address, 18.0, address_field());
         } else {
             let lift = self.hover_amount(Hit::Address);
@@ -3646,7 +3615,7 @@ impl App {
                 self.field_button(Rect::new(x,l.address.y,24.0,l.address.h),Hit::SiteInfo);
                 g.text(ICON_SHIELD,Rect::new(x,l.address.y,24.0,l.address.h),Font::SmallIcon,muted(),Align::Center);
             }
-            g.text_on(&shown, Rect::new(gx, l.address.y + 4.0, tw + 2.0, l.address.h - 8.0), Font::Ui, ink(), address_field(), Align::Left);
+            g.text(&shown, Rect::new(gx, l.address.y, tw + 2.0, l.address.h), Font::Ui, ink(), Align::Left);
         }
         // Yükleniyor (Safari gibi): alanın altında soldan dolan mavi çizgi.
         // Süre ilerledikçe yavaşlayarak %90'a yaklaşır; sayfa bitince kaybolur.

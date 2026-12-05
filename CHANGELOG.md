@@ -2,6 +2,10 @@
 
 Sqywein'in sürümden sürüme yenilikleri. En yenisi en üstte.
 
+## 0.5.4
+
+- Adres alanındaki 0.5.3 değişiklikleri geri alındı: yazarken kutunun içinde beyaz dikdörtgen görünüyordu. Adres kutusu ve yazma alanı 0.5.2'deki gibi çizilir.
+
 ## 0.5.3
 
 - **Site bilgileri** adres alanına bağlı küçük bir açılır pencere oldu: bağlantı/sertifika, bu siteye özel reklam engelleme seviyesi ve engellenen istek sayısı, kamera/mikrofon/konum/bildirim/pano izinleri, çerez ve site verilerini silme. Silince pencere kapanır ve sayfa yenilenir.
