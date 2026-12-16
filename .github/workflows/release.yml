@@ -9,21 +9,76 @@ name: Sürüm yayınla
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Kontrol edilecek veya yayımlanacak mevcut sürüm etiketi (v0.5.5 gibi)"
+        required: true
+        type: string
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
 
 permissions:
   contents: write
 
 jobs:
-  release:
+  inspect:
     runs-on: windows-latest
+    outputs:
+      exists: ${{ steps.release.outputs.exists }}
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - name: Mevcut yayını doğrula
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RELEASE_TAG -notmatch '^v\d+\.\d+\.\d+$') { throw 'Geçersiz sürüm etiketi' }
+          "tag=$env:RELEASE_TAG" >> $env:GITHUB_OUTPUT
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
+          try {
+            $release = Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/tags/$env:RELEASE_TAG"
+          } catch {
+            if ([int]$_.Exception.Response.StatusCode -ne 404) { throw }
+            "exists=false" >> $env:GITHUB_OUTPUT
+            exit 0
+          }
+          if ($release.draft -or $release.prerelease) { throw 'Mevcut yayın kararlı ve herkese açık değil; otomatik üzerine yazılmayacak' }
+          foreach ($name in @('sqywein.exe', 'sqywein.exe.sha256', 'SqyweinSetup.exe')) {
+            $asset = @($release.assets | Where-Object name -eq $name)
+            if ($asset.Count -ne 1 -or $asset[0].size -le 0 -or $asset[0].state -ne 'uploaded') { throw "Eksik yayın dosyası: $name" }
+            Invoke-WebRequest -Uri $asset[0].browser_download_url -OutFile (Join-Path $env:RUNNER_TEMP $name)
+          }
+          $checksum = (Get-Content (Join-Path $env:RUNNER_TEMP 'sqywein.exe.sha256') -Raw).Trim()
+          if ($checksum -notmatch '^([a-fA-F0-9]{64})(?:\s+\*?sqywein\.exe)?$') { throw 'Geçersiz SHA-256 dosyası' }
+          $expected = $Matches[1]
+          foreach ($name in @('sqywein.exe', 'SqyweinSetup.exe')) {
+            if ((Get-FileHash (Join-Path $env:RUNNER_TEMP $name) -Algorithm SHA256).Hash -ne $expected) { throw "SHA-256 uyuşmazlığı: $name" }
+          }
+          "exists=true" >> $env:GITHUB_OUTPUT
+          'Mevcut yayın ve SHA-256 doğrulandı; dosyalar tekrar yayımlanmayacak.' >> $env:GITHUB_STEP_SUMMARY
+
+  release:
+    needs: inspect
+    if: needs.inspect.outputs.exists != 'true'
+    runs-on: windows-latest
+    env:
+      RELEASE_TAG: ${{ needs.inspect.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.inspect.outputs.tag }}
 
       - name: Etiket ile Cargo sürümü aynı mı?
         shell: pwsh
         run: |
           $cargo = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
-          if ("v$cargo" -ne "${{ github.ref_name }}") { throw "Etiket ${{ github.ref_name }}, Cargo.toml ise $cargo" }
+          if ("v$cargo" -ne $env:RELEASE_TAG) { throw "Etiket $env:RELEASE_TAG, Cargo.toml ise $cargo" }
 
       - name: Rust
         run: rustup toolchain install stable --profile minimal && rustup default stable
@@ -68,4 +123,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
-        run: gh release create "${{ github.ref_name }}" SqyweinSetup.exe sqywein.exe sqywein.exe.sha256 --title "Sqywein ${{ github.ref_name }}" --generate-notes
+        run: gh release create $env:RELEASE_TAG SqyweinSetup.exe sqywein.exe sqywein.exe.sha256 --verify-tag --title "Sqywein $env:RELEASE_TAG" --generate-notes
