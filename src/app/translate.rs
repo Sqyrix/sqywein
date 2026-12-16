@@ -71,7 +71,7 @@ fn script_for(tab: &Tab, script: &str) -> String {
 const BATCH_CHARS: usize = 700;
 
 /// Dil algılama: sayfanın bildirdiği dil ve kısa bir metin örneği.
-const DETECT: &str = r#"(()=>{const h=document.documentElement;return {k:'lang',v:(h.lang||'').toLowerCase(),no:h.getAttribute('translate')==='no',s:(document.body?document.body.innerText:'').slice(0,600)}})()"#;
+const DETECT: &str = r#"(()=>{if(document.querySelector('#challenge-form,#cf-challenge-running,script[src*="/cdn-cgi/challenge-platform/"]'))return {k:'lang',v:'',no:true,s:'',verification:true};const h=document.documentElement;return {k:'lang',v:(h.lang||'').toLowerCase(),no:h.getAttribute('translate')==='no',s:(document.body?document.body.innerText:'').slice(0,600)}})()"#;
 
 /// Collect at most 80 new nodes; retain at most 10,000 nodes / 500,000 source characters.
 const COLLECT: &str = r#"(()=>{const T=window.__sqTr||(window.__sqTr={g:window.__sqTrGeneration,chars:0,limited:false,a:[],n:[],o:[],seen:new WeakSet(),ids:new WeakMap(),dirty:true,obs:null});
@@ -173,6 +173,10 @@ impl App {
         if v["e"].as_u64() != Some(self.tabs[i].epoch) || v["g"].as_u64() != Some(self.tabs[i].tr_generation) { return; }
         match v["k"].as_str() {
             Some("lang") => {
+                if v["verification"].as_bool()==Some(true) {
+                    if let Some(view)=&self.tabs[i].view {engine::execute(view,"window.__sqCollect?.(false);window.__sqPageStyle?.remove();window.__sqGenericStyle?.node?.remove();");}
+                }
+
                 let lang = v["v"].as_str().unwrap_or("").to_string();
                 let language = normalize_language(&lang);
                 // Dilini bildirmeyen sayfa: metinde Türkçeye özgü harfler çoksa Türkçe sayılır.

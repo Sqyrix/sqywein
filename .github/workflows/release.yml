@@ -47,6 +47,8 @@ jobs:
           $env:PLAYWRIGHT_MODULE = "$env:RUNNER_TEMP/sqywein-qa/node_modules/playwright"
           node ui/test-youtube.cjs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node ui/test-compat.cjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node ui/test-security.cjs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 

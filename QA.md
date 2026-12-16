@@ -159,3 +159,9 @@ Son otomatik doldurma değişikliğindeki deepActive sonsuz çağrısı düzelti
 Bearbyte için ui/.qa ve .bearbyte yok sayma kuralları eklendi. Yayın doğrulandıktan sonra yalnızca yerel target, ui/.qa ve dist çıktıları temizlenir; kaynaklar, varlıklar, Cargo.lock, Git/Bearbyte proje metaverisi korunur.
 
 0.4.3: Windows örtük caption eklediği için ana pencere WS_POPUP + yeniden boyutlandırma/min/max stilleriyle oluşturulur; tam ekrandan dönüşte de aynı stiller korunur. Gerçek pencere stilini okuyan iki kontrol dahil 31 native entegrasyon kontrolü başarılı oldu. 0.4.2 yayın adayı bu kontrol tamamlanmadan yayımlanmadı.
+
+## 16 Aralık 2026 — 0.5.5 site uyumluluğu
+
+69 Rust testi başarılı, 7 ortama bağlı test atlandı. Clippy tüm hedeflerde uyarısız geçti. Yerel web API/doğrulama regresyonları 16, güvenlik betikleri 29 kontrolü geçti; gerçek Rust/WebView2 native ve ek araç paketleri de başarılı oldu. Release kaynak testi 90 görünüm çevrimi ve 30 eşzamanlı yerel sekmede 16 kontrolü tamamladı.
+
+Bu yerel sayfalar gerçek sitelerin RAM/CPU karşılaştırması değildir. Üretim Cloudflare doğrulaması otomatik çözülmedi. Gömülü tarayıcı desteği ve site/IP kuralları erişimi etkileyebilir. Doğrulama çerçevesi bulunan sekmeler temkinli biçimde uyutulmaz. Ayrıntılar: [uyumluluk incelemesi](docs/compatibility.md).

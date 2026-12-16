@@ -7,6 +7,7 @@ mod app;
 mod cache;
 mod cookie_checkpoint;
 mod engine;
+mod compat;
 mod ocr;
 mod widgets;
 mod gfx;

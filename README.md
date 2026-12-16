@@ -43,6 +43,12 @@
 
 ---
 
+## Site uyumluluğu
+
+0.5.5, doğrulama kaynaklarının içerik filtresinde yanlışlıkla engellenmesini önleyen dar kapsamlı kurallar ve ağ API’lerinin davranışını koruyan sekme uyutma düzeltmeleri içerir. Doğrulama çerçevelerine otomatik doldurma, kozmetik tarama ve ağ API kancaları eklenmez. Doğrulama ekranları otomatik çevrilmez; doğrulama çerçevesi bulunan sekmelerin uyutulması temkinli biçimde ertelenir.
+
+Gömülü tarayıcılarda bazı doğrulama sistemlerinin desteği sınırlıdır. Bütün sitelerin açılacağı veya bütün canlı doğrulamaların geçeceği garanti edilmez; doğrulama atlatma ya da tarayıcı kimliğini taklit etme uygulanmaz. Yöntem ve sınırlar: [uyumluluk notları](docs/compatibility.md).
+
 ## Özellikler
 
 > Sürümden sürüme yenilikler: [CHANGELOG.md](CHANGELOG.md)

@@ -214,7 +214,7 @@ pub fn should_block(tab: u32, url: &str, kind: &str) -> bool {
     let pages = pages.borrow();
     let page = pages.get(&tab).map(String::as_str).unwrap_or_default();
     let level = level_for(page);
-    if level == OFF || url == page || !url.starts_with("http") {
+    if level == OFF || url == page || !url.starts_with("http") || crate::compat::verification_resource(url,page) {
         return false;
     }
     let Ok(req) = Request::new(url, page, kind, "get") else { return false };
@@ -273,13 +273,13 @@ pub fn generic_css(page_url: &str, classes: &[String], ids: &[String], exception
 fn style_script(host: &str, css: &str) -> String {
     let host = serde_json::to_string(host).unwrap_or_default();
     let css = serde_json::to_string(css).unwrap_or_default();
-    format!("(()=>{{if(window.top!==window||location.hostname.replace(/^www\\./,'')!=={host})return;const add=()=>{{let s=window.__sqPageStyle;if(!s?.isConnected){{s=document.createElement('style');(document.head||document.documentElement).appendChild(s);window.__sqPageStyle=s;}}if(s.textContent!=={css})s.textContent={css};}};if(document.documentElement)add();else document.addEventListener('readystatechange',add,{{once:true}});}})();")
+    format!("(()=>{{if(window.top!==window||location.hostname.replace(/^www\\./,'')!=={host})return;const add=()=>{{if(document.querySelector('#challenge-form,#cf-challenge-running,script[src*=\"/cdn-cgi/challenge-platform/\"]'))return;let s=window.__sqPageStyle;if(!s?.isConnected){{s=document.createElement('style');(document.head||document.documentElement).appendChild(s);window.__sqPageStyle=s;}}if(s.textContent!=={css})s.textContent={css};}};if(document.documentElement)add();else document.addEventListener('readystatechange',add,{{once:true}});}})();")
 }
 
 /// Sonradan eklenen genel CSS için `ExecuteScript` betiği.
 pub fn append_css_script(rules: &[String]) -> String {
     let rules = serde_json::to_string(rules).unwrap_or_default();
-    format!("(()=>{{let state=window.__sqGenericStyle;if(!state?.node?.isConnected){{const node=document.createElement('style');(document.head||document.documentElement).appendChild(node);state=window.__sqGenericStyle={{node,rules:new Set()}};}}for(const rule of {rules}){{if(state.rules.has(rule))continue;try{{state.node.sheet.insertRule(rule,state.node.sheet.cssRules.length);state.rules.add(rule);}}catch{{}}}}}})();")
+    format!("(()=>{{if(document.querySelector('#challenge-form,#cf-challenge-running,script[src*=\"/cdn-cgi/challenge-platform/\"]'))return;let state=window.__sqGenericStyle;if(!state?.node?.isConnected){{const node=document.createElement('style');(document.head||document.documentElement).appendChild(node);state=window.__sqGenericStyle={{node,rules:new Set()}};}}for(const rule of {rules}){{if(state.rules.has(rule))continue;try{{state.node.sheet.insertRule(rule,state.node.sheet.cssRules.length);state.rules.add(rule);}}catch{{}}}}}})();")
 }
 
 /// Sayfadaki sınıf/kimlik adlarını toplayıp Sqywein'e bildiren betik (her sayfaya).
@@ -581,7 +581,7 @@ pub fn request_kind(context: i32, is_document_of_page: bool) -> &'static str {
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA => "media",
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT => "font",
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT => "script",
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST => "xhr",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST => "xmlhttprequest",
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH => "xmlhttprequest",
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET => "websocket",
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING => "ping",
@@ -602,6 +602,15 @@ mod tests {
         Engine::new_with_filter_set(set)
     }
 
+    #[test]
+    fn verification_resources_survive_filters_without_allowing_analytics(){
+        let mut filters=FilterSet::new(false);filters.add_filter_list("/cdn-cgi/\n||challenges.cloudflare.com^\n".into(),ParseOptions::default());
+        install(Engine::new_with_filter_set(filters),None);set_enabled(true);set_levels(COMPLETE,[]);set_page(987,"https://example.test/");
+        assert!(!should_block(987,"https://example.test/cdn-cgi/challenge-platform/h/b/jsd/main.js","script"));
+        assert!(!should_block(987,"https://challenges.cloudflare.com/turnstile/v0/api.js","script"));
+        assert!(should_block(987,"https://example.test/cdn-cgi/rum","xmlhttprequest"));
+        forget(987);release();
+    }
     #[test]
     fn ag_engeli() {
         install(test_engine(), None);

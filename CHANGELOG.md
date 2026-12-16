@@ -2,6 +2,13 @@
 
 Sqywein'in sürümden sürüme yenilikleri. En yenisi en üstte.
 
+## 0.5.5
+
+- Doğrulama kaynakları için dar kapsamlı ağ filtresi uyumluluğu ve doğrulama çerçevelerinde uygulama betiklerinin kapatılması.
+- Doğrulama ekranlarını çeviri, kozmetik gizleme ve sekme uyutmasından koruma.
+- fetch/XHR argümanları, getter’lar, hata/iptal ve yeniden açma davranışları düzeltildi; WebSocket/EventSource/RTCPeerConnection alt sınıfları korundu.
+- 16 yerel uyumluluk regresyonu ve filtre istisnası sınır testleri. Canlı site doğrulamasının sınırları belgelendi.
+
 ## 0.5.4
 
 - Adres alanındaki 0.5.3 değişiklikleri geri alındı: yazarken kutunun içinde beyaz dikdörtgen görünüyordu. Adres kutusu ve yazma alanı 0.5.2'deki gibi çizilir.

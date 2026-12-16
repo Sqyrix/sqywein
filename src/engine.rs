@@ -364,13 +364,13 @@ fn configure_mode(ctrl: &ICoreWebView2Controller, id: u32, background: u32, pref
         apply_color_scheme(&view);
         // Sayfadaki sınıf/kimlik adlarını toplayıp genel gizleme kuralları için bildirir.
         let _ = view.AddScriptToExecuteOnDocumentCreated(
-            &HSTRING::from(crate::adblock::COLLECTOR_SCRIPT),
+            &HSTRING::from(crate::compat::guard_script(crate::adblock::COLLECTOR_SCRIPT)),
             &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))),
         );
         if !preview {
         // Giriş formlarını tanıyıp şifre yöneticisiyle doldurur.
         let _ = view.AddScriptToExecuteOnDocumentCreated(
-            &HSTRING::from(include_str!("../ui/autofill.js").replace("/*__SQ_THEME__*/null", &crate::theme::message().to_string())),
+            &HSTRING::from(crate::compat::guard_script(&include_str!("../ui/autofill.js").replace("/*__SQ_THEME__*/null", &crate::theme::message().to_string()))),
             &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))),
         );
         }
@@ -380,11 +380,11 @@ fn configure_mode(ctrl: &ICoreWebView2Controller, id: u32, background: u32, pref
         }
         // Mağazadaki "Chrome'a ekle" düğmesi bizim kurulumumuza bağlanır.
         let _ = view.AddScriptToExecuteOnDocumentCreated(
-            &HSTRING::from(STORE_SCRIPT),
+            &HSTRING::from(crate::compat::guard_script(STORE_SCRIPT)),
             &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))),
         );
         let _ = view.AddScriptToExecuteOnDocumentCreated(
-            &HSTRING::from(REST_GUARD),
+            &HSTRING::from(crate::compat::guard_script(REST_GUARD)),
             &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))),
         );
         set_download_folder(&view);
@@ -727,23 +727,37 @@ const REST_GUARD: &str = r#"(() => {
   let edited = false, capture = false, unload = false, uploads = 0;
   const listen = window.addEventListener;
   window.addEventListener = function(type,...args) { if(type==='beforeunload')unload=true; return listen.call(this,type,...args); };
+  // Track requests without reading RequestInit getters or changing native arguments.
   const fetch = window.fetch;
-  window.fetch = function(input,options) {
-    const method = (options?.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
-    if(['GET','HEAD','OPTIONS'].includes(method))return fetch.call(this,input,options);
-    uploads++; return fetch.call(this,input,options).finally(()=>uploads--);
+  window.fetch = function(...args) {
+    uploads++;
+    let result;try{result=Reflect.apply(fetch,this,args);}catch(error){uploads--;throw error;}
+    return result.then(value=>{uploads--;return value;},error=>{uploads--;throw error;});
   };
   const open = XMLHttpRequest.prototype.open, send = XMLHttpRequest.prototype.send;
-  const writing = new WeakSet();
-  XMLHttpRequest.prototype.open = function(method,...args) { if(!['GET','HEAD','OPTIONS'].includes(String(method).toUpperCase()))writing.add(this); return open.call(this,method,...args); };
-  XMLHttpRequest.prototype.send = function(...args) { if(writing.has(this)){uploads++;this.addEventListener('loadend',()=>uploads--,{once:true});}return send.apply(this,args); };
+  const pending = new WeakMap();
+  const add = EventTarget.prototype.addEventListener, remove = EventTarget.prototype.removeEventListener;
+  XMLHttpRequest.prototype.open = function(...args) {
+    const previous=[...(pending.get(this)||[])];
+    const result=Reflect.apply(open,this,args);
+    // Reopening an active XHR may end it without a loadend event.
+    for(const finish of previous)finish();
+    return result;
+  };
+  XMLHttpRequest.prototype.send = function(...args) {
+    let active=true;const xhr=this;
+    const finish=()=>{if(!active)return;active=false;uploads--;remove.call(xhr,'loadend',finish);pending.get(xhr)?.delete(finish);};
+    add.call(xhr,'loadend',finish,{once:true});
+    const requests=pending.get(xhr)||new Set();requests.add(finish);pending.set(xhr,requests);uploads++;
+    try{return Reflect.apply(send,xhr,args);}catch(error){finish();throw error;}
+  };
   document.addEventListener('input', () => { edited = true; }, true);
   document.addEventListener('change', () => { edited = true; }, true);
   const liveTracks = new Set(), peers = new Set(), connections = new Set();
   for (const name of ['WebSocket','EventSource']) if (window[name]) {
     const Original = window[name];
-    window[name] = new Proxy(Original, {construct(target,args) {
-      const connection=Reflect.construct(target,args);connections.add(connection);
+    window[name] = new Proxy(Original, {construct(target,args,newTarget) {
+      const connection=Reflect.construct(target,args,newTarget);connections.add(connection);
       const release=()=>{if(connection.readyState===connection.CLOSED)connections.delete(connection);};
       connection.addEventListener?.('close',release,{once:true});
       connection.addEventListener?.('error',release);
@@ -767,8 +781,8 @@ const REST_GUARD: &str = r#"(() => {
   }
   if (window.RTCPeerConnection) {
     const Original = window.RTCPeerConnection;
-    window.RTCPeerConnection = new Proxy(Original, {construct(target,args) {
-      const peer=Reflect.construct(target,args);peers.add(peer);
+    window.RTCPeerConnection = new Proxy(Original, {construct(target,args,newTarget) {
+      const peer=Reflect.construct(target,args,newTarget);peers.add(peer);
       const release=()=>{if(peer.signalingState==='closed'||peer.connectionState==='closed')peers.delete(peer);};
       peer.addEventListener('connectionstatechange',release);
       const close=peer.close;
@@ -777,6 +791,7 @@ const REST_GUARD: &str = r#"(() => {
     }});
   }
   const localSafe = () => {
+    if(document.querySelector('#challenge-form,#cf-challenge-running,script[src*="/cdn-cgi/challenge-platform/"]'))return false;
     for(const track of liveTracks)if(track.readyState==='ended')liveTracks.delete(track);
     for(const peer of peers)if(peer.signalingState==='closed' || peer.connectionState==='closed')peers.delete(peer);
     for(const connection of connections)if(connection.readyState===connection.CLOSED)connections.delete(connection);
@@ -787,6 +802,7 @@ const REST_GUARD: &str = r#"(() => {
   const inspect = async () => {
     if(!localSafe())return false;
     const children=[...document.querySelectorAll('iframe,frame')];
+    if(typeof __sqVerificationURL==='function' && children.some(frame=>__sqVerificationURL(frame.src)))return false;
     const results=await Promise.all(children.map(frame=>new Promise(resolve=>{
       const child=frame.contentWindow;if(!child){resolve(false);return;}
       const request=`${Date.now()}-${++serial}-${Math.random()}`;
@@ -1195,7 +1211,7 @@ pub fn add_document_script(view: &ICoreWebView2, tab: u32, slot: u8, generation:
         }
         Ok(())
     }));
-    unsafe { let _ = view.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(script), &handler); }
+    unsafe { let _ = view.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(crate::compat::guard_script(script)), &handler); }
 }
 
 pub fn remove_document_script(view: &ICoreWebView2, id: &str) {
